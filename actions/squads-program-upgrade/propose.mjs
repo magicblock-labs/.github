@@ -24,6 +24,11 @@ import {
 import { confirmSignature } from "./confirm.mjs";
 
 const LOADER_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+const FEATURE_ID = new PublicKey("Feature111111111111111111111111111111111111");
+// SIMD-0433: Upgrade resizes ProgramData to the new binary.
+const PROGRAMDATA_FITS_ELF = new PublicKey("EhisBfVtGvEA8bVCVN5VMaYEaX6iTfoUrmcDi8LY7Kxy");
+// SIMD-0500: only SBPF v3 and later can be deployed.
+const SBPF_V3_DEPLOYMENT_ONLY = new PublicKey("B8JJXCy5amZyWG9r7EnUYLwzXSXTxG7GZ1qZ1qggo83g");
 const COMPUTE_BUDGET_ID = ComputeBudgetProgram.programId.toBase58();
 const PROGRAMDATA_HEADER = 45; // u32 tag + u64 slot + Option<Pubkey>
 const PACKET_SIZE = 1232;
@@ -71,6 +76,13 @@ async function readProgram() {
   const data = (await connection.getAccountInfo(programData)).data;
   const authority = data[12] === 1 ? new PublicKey(data.subarray(13, 45)) : null;
   return { programData, authority, capacity: data.length - PROGRAMDATA_HEADER };
+}
+
+// An active feature's account belongs to the feature program and holds
+// Some(activation slot).
+async function featureActive(feature) {
+  const account = await connection.getAccountInfo(feature);
+  return Boolean(account?.owner.equals(FEATURE_ID) && account.data[0] === 1);
 }
 
 function setBufferAuthorityIx(buffer, current, next) {
@@ -191,7 +203,14 @@ async function preflight() {
   output("vault", vaultPda.toBase58());
   output("vault-balance", await connection.getBalance(vaultPda));
   output("programdata", programData.toBase58());
-  output("capacity", capacity);
+  // Without SIMD-0433 the binary must fit the current allocation; with it,
+  // the upgrade resizes ProgramData and capacity stays empty.
+  if (await featureActive(PROGRAMDATA_FITS_ELF)) {
+    console.log("capacity: resized to the binary on upgrade (SIMD-0433)");
+  } else {
+    output("capacity", capacity);
+  }
+  output("min-sbpf-version", (await featureActive(SBPF_V3_DEPLOYMENT_ONLY)) ? 3 : 0);
 }
 
 async function propose() {

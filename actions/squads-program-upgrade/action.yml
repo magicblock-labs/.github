@@ -125,6 +125,7 @@ runs:
         CARGO_ARGS: ${{ inputs.cargo-args }}
         SOLANA_VERSION: ${{ inputs.solana-version }}
         CAPACITY: ${{ steps.preflight.outputs.capacity }}
+        MIN_SBPF_VERSION: ${{ steps.preflight.outputs.min-sbpf-version }}
       run: |
         # The verify PDA records only the commit, so the build must be exactly
         # that commit: verifiers rebuild it, not this worktree.
@@ -142,8 +143,16 @@ runs:
 
         SO="${MOUNT_PATH:-.}/target/deploy/${LIBRARY_NAME}.so"
         SIZE=$(wc -c < "$SO" | tr -d ' ')
-        if [ "$SIZE" -gt "$CAPACITY" ]; then
+        # No capacity: the upgrade resizes ProgramData to the binary (SIMD-0433).
+        if [ -n "$CAPACITY" ] && [ "$SIZE" -gt "$CAPACITY" ]; then
           echo "::error::Binary is $SIZE bytes but ProgramData holds $CAPACITY. Extend the program by at least $((SIZE - CAPACITY)) bytes first."
+          exit 1
+        fi
+
+        # The ELF header's e_flags holds the SBPF version.
+        SBPF_VERSION=$(od -An -tu4 -j48 -N4 "$SO" | tr -d ' ')
+        if [ "$SBPF_VERSION" -lt "$MIN_SBPF_VERSION" ]; then
+          echo "::error::Binary is SBPF v$SBPF_VERSION but this cluster only deploys v$MIN_SBPF_VERSION and later (SIMD-0500). Build it with cargo-args: --arch v$MIN_SBPF_VERSION"
           exit 1
         fi
 
@@ -151,6 +160,7 @@ runs:
         {
           echo "so=$SO"
           echo "size=$SIZE"
+          echo "sbpf-version=$SBPF_VERSION"
           echo "base-image=$BASE_IMAGE"
           echo "executable-hash=$HASH"
           echo "commit=$(git -C "${MOUNT_PATH:-.}" rev-parse HEAD)"
@@ -259,6 +269,7 @@ runs:
         BUFFER: ${{ steps.buffer.outputs.address }}
         HASH: ${{ steps.build.outputs.executable-hash }}
         SIZE: ${{ steps.build.outputs.size }}
+        SBPF_VERSION: ${{ steps.build.outputs.sbpf-version }}
         COMMIT: ${{ steps.build.outputs.commit }}
         INDEX: ${{ steps.propose.outputs.transaction-index }}
         DRY_RUN: ${{ inputs.dry-run }}
@@ -280,7 +291,7 @@ runs:
           echo "| Program | \`$PROGRAM_ID\` |"
           echo "| Multisig / vault | \`$MULTISIG\` / \`${VAULT:-?}\` |"
           echo "| Commit | \`${COMMIT:-?}\` |"
-          echo "| Binary | \`${SIZE:-?}\` bytes, hash \`${HASH:-?}\` |"
+          echo "| Binary | \`${SIZE:-?}\` bytes, SBPF v${SBPF_VERSION:-?}, hash \`${HASH:-?}\` |"
           echo "| Buffer | \`${BUFFER:-none}\` |"
           if [ -n "$INDEX" ]; then
             echo
