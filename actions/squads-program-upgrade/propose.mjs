@@ -129,6 +129,7 @@ function verifyIxs() {
     "--compute-unit-price", "0",
   ];
   if (process.env.MOUNT_PATH) args.push("--mount-path", process.env.MOUNT_PATH);
+  if (process.env.ARCH) args.push("--arch", process.env.ARCH);
   const cargoArgs = (process.env.CARGO_ARGS ?? "").split(/\s+/).filter(Boolean);
   if (cargoArgs.length > 0) args.push("--", ...cargoArgs);
 

@@ -62,7 +62,7 @@ See [`action.yml`](action.yml) for every input and output. Start each new setup 
 
 A program whose cluster-specific build is a Cargo feature (for example a `declare_id!` behind `devnet`) passes it with `cargo-args: --features devnet`; the same arguments go into the verify PDA.
 
-`cargo build-sbf` builds SBPF v0 unless told otherwise. Clusters with SIMD-0500 active (devnet, since December 2026) only deploy SBPF v3, so pass `cargo-args: --arch v3`. Mainnet deploys v3 as well, so one build serves both clusters.
+`cargo build-sbf` builds SBPF v0 unless told otherwise. Clusters with SIMD-0500 active (devnet, since December 2026) only deploy SBPF v3, so set `arch: v3` together with a `solana-version` whose build image ships the v3 target: v4.4.2 does, v3.1.5 does not. Mainnet deploys v3 as well, so one build serves both clusters. `arch` is its own input because `cargo-args` reach `cargo build`, which has no `--arch`.
 
 ## Approving and managing the multisig (devnet)
 
@@ -156,4 +156,4 @@ Never give the CI key Vote or Execute. With them, anyone who can run the workflo
 - **Vault funding.** The vault pays about 0.003 SOL of rent the first time the otter-verify PDA is written. If it can't, the simulation fails and the error names the vault.
 - **Program size.** Where SIMD-0433 is active (devnet), `Upgrade` resizes ProgramData to the new binary, so any size fits and every upgrade drops the previous headroom. Elsewhere, a binary larger than the current allocation needs an extend first. The error states how many bytes.
 - **SBPF version.** Where SIMD-0500 is active (devnet), the build step rejects an SBPF v0–v2 binary before uploading it, instead of letting the simulation fail with `InvalidAccountData`. The job summary shows the version of every build.
-- **Verify PDA.** The PDA records the repository, commit, library name and base image used for the build, so OtterSec can rebuild the same binary. After members execute the upgrade, run [`verify-program-remote`](../verify-program-remote) to get the program marked verified. Remote verification is mainnet-only; on other clusters the PDA is written but not checked by OtterSec. Set `write-verify-pda: false` to skip it.
+- **Verify PDA.** The PDA records the repository, commit, library name, base image and build arguments (`arch`, `cargo-args`) used for the build, so OtterSec can rebuild the same binary. After members execute the upgrade, run [`verify-program-remote`](../verify-program-remote) to get the program marked verified. Remote verification is mainnet-only; on other clusters the PDA is written but not checked by OtterSec. Set `write-verify-pda: false` to skip it.

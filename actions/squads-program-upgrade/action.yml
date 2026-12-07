@@ -26,10 +26,17 @@ inputs:
   mount-path:
     description: Path to the program workspace, relative to the repository root.
     default: ""
+  arch:
+    description: >-
+      SBPF version to build, such as `v3`, passed to `cargo build-sbf` as
+      `--arch`. Empty builds the toolchain default, v0. v3 needs a 4.x
+      `solana-version`. Also recorded in the otter-verify PDA.
+    default: ""
   cargo-args:
     description: >-
-      Extra space-separated arguments for `cargo build-sbf`, such as
-      `--features devnet`. Also recorded in the otter-verify PDA.
+      Extra space-separated arguments that `cargo build-sbf` forwards to
+      `cargo build`, such as `--features devnet`. Also recorded in the
+      otter-verify PDA.
     default: ""
   solana-version:
     description: Solana CLI release; also selects the solana-verifiable-build image.
@@ -122,6 +129,7 @@ runs:
       env:
         MOUNT_PATH: ${{ inputs.mount-path }}
         LIBRARY_NAME: ${{ inputs.library-name }}
+        ARCH: ${{ inputs.arch }}
         CARGO_ARGS: ${{ inputs.cargo-args }}
         SOLANA_VERSION: ${{ inputs.solana-version }}
         CAPACITY: ${{ steps.preflight.outputs.capacity }}
@@ -139,7 +147,7 @@ runs:
         BASE_IMAGE="solanafoundation/solana-verifiable-build:${SOLANA_VERSION#v}"
         read -ra EXTRA <<< "$CARGO_ARGS"
         solana-verify build ${MOUNT_PATH:+"$MOUNT_PATH"} --library-name "$LIBRARY_NAME" --base-image "$BASE_IMAGE" \
-          ${EXTRA[*]:+-- "${EXTRA[@]}"}
+          ${ARCH:+--arch "$ARCH"} ${EXTRA[*]:+-- "${EXTRA[@]}"}
 
         SO="${MOUNT_PATH:-.}/target/deploy/${LIBRARY_NAME}.so"
         SIZE=$(wc -c < "$SO" | tr -d ' ')
@@ -152,7 +160,7 @@ runs:
         # The ELF header's e_flags holds the SBPF version.
         SBPF_VERSION=$(od -An -tu4 -j48 -N4 "$SO" | tr -d ' ')
         if [ "$SBPF_VERSION" -lt "$MIN_SBPF_VERSION" ]; then
-          echo "::error::Binary is SBPF v$SBPF_VERSION but this cluster only deploys v$MIN_SBPF_VERSION and later (SIMD-0500). Build it with cargo-args: --arch v$MIN_SBPF_VERSION"
+          echo "::error::Binary is SBPF v$SBPF_VERSION but this cluster only deploys v$MIN_SBPF_VERSION and later (SIMD-0500). Set the inputs arch: v$MIN_SBPF_VERSION and solana-version: v4.4.2 or later (3.x images lack the v3 target)."
           exit 1
         fi
 
@@ -223,6 +231,7 @@ runs:
         REPOSITORY_URL: ${{ inputs.repository-url }}
         LIBRARY_NAME: ${{ inputs.library-name }}
         MOUNT_PATH: ${{ inputs.mount-path }}
+        ARCH: ${{ inputs.arch }}
         CARGO_ARGS: ${{ inputs.cargo-args }}
         BASE_IMAGE: ${{ steps.build.outputs.base-image }}
         COMMIT: ${{ steps.build.outputs.commit }}
