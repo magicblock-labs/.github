@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { extractBreakingChanges, formatTelegramMessage } from "./parse-breaking.mjs";
 
 function appendSummary(markdown) {
@@ -45,12 +46,68 @@ function loadRelease(env = process.env) {
   return { release: JSON.parse(raw) };
 }
 
+export async function submitReviewDraft({
+  reviewUrl,
+  reviewToken,
+  repo,
+  productName,
+  tag,
+  releaseUrl,
+  breakingText,
+  allowReopen = false,
+  fetchImpl = fetch,
+}) {
+  const baseUrl = String(reviewUrl || "").trim().replace(/\/+$/, "");
+  const token = String(reviewToken || "").trim();
+
+  if (!baseUrl) {
+    throw new Error("BREAKING_REVIEW_URL is required to submit breaking release drafts for Slack review");
+  }
+  if (!token) {
+    throw new Error("BREAKING_REVIEW_TOKEN is required to submit breaking release drafts for Slack review");
+  }
+  if (!repo) {
+    throw new Error("GITHUB_REPOSITORY is required to submit breaking release drafts");
+  }
+
+  const response = await fetchImpl(`${baseUrl}/api/drafts`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      repo,
+      productName,
+      tag,
+      releaseUrl,
+      breakingText,
+      allowReopen,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const desc = data?.error || response.statusText || "Unknown error";
+    throw new Error(`Breaking release review submit failed (${response.status}): ${desc}`);
+  }
+  if (!data || typeof data !== "object" || typeof data.status !== "string") {
+    throw new Error(
+      `Breaking release review endpoint returned an unexpected non-JSON response (${response.status})`
+    );
+  }
+
+  return data;
+}
+
 async function main() {
   const productName = (process.env.PRODUCT_NAME || "").trim();
+  const repo = (process.env.GITHUB_REPOSITORY || "").trim();
+  const eventName = (process.env.EVENT_NAME || "").trim();
   const dryRun = process.env.DRY_RUN === "true";
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
-  const threadIdRaw = (process.env.TELEGRAM_MESSAGE_THREAD_ID || "").trim();
+  const reviewUrl = (process.env.BREAKING_REVIEW_URL || "").trim();
+  const reviewToken = (process.env.BREAKING_REVIEW_TOKEN || "").trim();
 
   if (!productName) {
     throw new Error("PRODUCT_NAME is required");
@@ -60,7 +117,7 @@ async function main() {
   if (loaded.skippedAction) {
     console.log(`Skipped ${productName}: release action is "${loaded.skippedAction}", not "published".`);
     appendSummary(
-      `Skipped Telegram post for **${productName}** (release action \`${loaded.skippedAction}\`).`
+      `Skipped Slack review draft for **${productName}** (release action \`${loaded.skippedAction}\`).`
     );
     return;
   }
@@ -79,13 +136,13 @@ async function main() {
 
   if (release.draft) {
     console.log(`Skipped ${productName} ${tag}: draft release.`);
-    appendSummary(`Skipped Telegram post for **${productName} ${tag}** (draft release).`);
+    appendSummary(`Skipped Slack review draft for **${productName} ${tag}** (draft release).`);
     return;
   }
 
   if (release.prerelease) {
     console.log(`Skipped ${productName} ${tag}: pre-release.`);
-    appendSummary(`Skipped Telegram post for **${productName} ${tag}** (pre-release).`);
+    appendSummary(`Skipped Slack review draft for **${productName} ${tag}** (pre-release).`);
     return;
   }
 
@@ -93,19 +150,18 @@ async function main() {
   if (!breakingText) {
     console.log(`Skipped ${productName} ${tag}: no ## Breaking Changes section.`);
     appendSummary(
-      `Skipped Telegram post for **${productName} ${tag}** (no \`## Breaking Changes\` section).`
+      `Skipped Slack review draft for **${productName} ${tag}** (no \`## Breaking Changes\` section).`
     );
     return;
   }
 
-  const messageHtml = formatTelegramMessage({
-    productName,
-    tag,
-    releaseUrl,
-    breakingText,
-  });
-
   if (dryRun) {
+    const messageHtml = formatTelegramMessage({
+      productName,
+      tag,
+      releaseUrl,
+      breakingText,
+    });
     console.log("Dry run enabled. Rendered Telegram HTML:\n");
     console.log(messageHtml);
     appendSummary(
@@ -120,49 +176,30 @@ async function main() {
     return;
   }
 
-  if (!botToken) {
-    throw new Error("TELEGRAM_BOT_TOKEN is required to post breaking release notifications");
-  }
-  if (!chatId) {
-    throw new Error("TELEGRAM_CHAT_ID is required to post breaking release notifications");
-  }
-
-  const payload = {
-    chat_id: chatId,
-    text: messageHtml,
-    parse_mode: "HTML",
-    link_preview_options: { is_disabled: true },
-  };
-
-  if (threadIdRaw !== "") {
-    const threadId = Number(threadIdRaw);
-    if (!Number.isInteger(threadId)) {
-      throw new Error(`TELEGRAM_MESSAGE_THREAD_ID must be an integer, got "${threadIdRaw}"`);
-    }
-    payload.message_thread_id = threadId;
-  }
-
-  const apiBase = (process.env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, "");
-  const response = await fetch(`${apiBase}/bot${botToken}/sendMessage`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
+  const result = await submitReviewDraft({
+    reviewUrl,
+    reviewToken,
+    repo,
+    productName,
+    tag,
+    releaseUrl,
+    breakingText,
+    allowReopen: eventName === "workflow_dispatch",
   });
 
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data?.ok) {
-    const desc = data?.description || response.statusText || "Unknown error";
-    throw new Error(`Telegram sendMessage failed (${response.status}): ${desc}`);
-  }
-
-  const messageId = data.result?.message_id ?? "";
-  console.log(`Posted breaking release announcement for ${productName} ${tag} (message_id=${messageId}).`);
+  const status = result?.status || "submitted";
+  const draftId = result?.draftId || `${repo}#${tag}`;
+  console.log(
+    `Breaking release draft for ${productName} ${tag} submitted to Slack review (status=${status}, draftId=${draftId}).`
+  );
   appendSummary(
-    `Posted breaking release announcement for **${productName} ${tag}** to Telegram (message_id \`${messageId}\`).`
+    `Submitted breaking release draft for **${productName} ${tag}** to Slack review (\`${status}\`, draft \`${draftId}\`).`
   );
 }
 
-main().catch((err) => {
-  console.error(err?.message || String(err));
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err?.message || String(err));
+    process.exit(1);
+  });
+}

@@ -381,23 +381,24 @@ test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dr
     assert.match(stdout, /Breaking Change: Magic Router v0\.3\.0/);
     assert.match(readFileSync(drySummary, "utf8"), /Dry run: Breaking release message/);
 
-    // Missing Telegram secrets on a live breaking release fails clearly.
+    // Missing Slack review secrets on a live breaking release fails clearly.
     assert.throws(
       () =>
         execFileSync(process.execPath, [NOTIFY_SCRIPT], {
           env: {
             ...process.env,
             EVENT_NAME: "release",
+            GITHUB_REPOSITORY: "magicblock-labs/magic-router",
             GITHUB_EVENT_PATH: dryEvent,
             PRODUCT_NAME: "Magic Router",
             DRY_RUN: "false",
-            TELEGRAM_BOT_TOKEN: "",
-            TELEGRAM_CHAT_ID: "",
+            BREAKING_REVIEW_URL: "",
+            BREAKING_REVIEW_TOKEN: "",
           },
           encoding: "utf8",
           stdio: "pipe",
         }),
-      /TELEGRAM_BOT_TOKEN is required/
+      /BREAKING_REVIEW_URL is required/
     );
 
     // workflow_dispatch looks up the release by tag via gh api.
@@ -438,9 +439,12 @@ test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dr
   }
 });
 
-test("notify.mjs sends expected Telegram payload with thread ID and surfaces API errors without leaking token", async () => {
+test("notify.mjs submits Slack review draft payload and surfaces API errors without leaking token", async () => {
   const requests = [];
-  let nextResponse = { status: 200, body: { ok: true, result: { message_id: 42 } } };
+  let nextResponse = {
+    status: 201,
+    body: { status: "pending", draftId: "magicblock-labs/magicblock-validator#v3.0.0" },
+  };
 
   const server = createServer((req, res) => {
     let raw = "";
@@ -448,7 +452,12 @@ test("notify.mjs sends expected Telegram payload with thread ID and surfaces API
       raw += chunk;
     });
     req.on("end", () => {
-      requests.push({ url: req.url, method: req.method, body: JSON.parse(raw) });
+      requests.push({
+        url: req.url,
+        method: req.method,
+        authorization: req.headers.authorization,
+        body: JSON.parse(raw),
+      });
       res.writeHead(nextResponse.status, { "content-type": "application/json" });
       res.end(JSON.stringify(nextResponse.body));
     });
@@ -456,7 +465,7 @@ test("notify.mjs sends expected Telegram payload with thread ID and surfaces API
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
-  const apiBase = `http://127.0.0.1:${port}`;
+  const reviewUrl = `http://127.0.0.1:${port}`;
   const dir = mkdtempSync(join(tmpdir(), "notify-http-"));
 
   try {
@@ -473,46 +482,53 @@ test("notify.mjs sends expected Telegram payload with thread ID and surfaces API
       env: {
         ...process.env,
         EVENT_NAME: "release",
+        GITHUB_REPOSITORY: "magicblock-labs/magicblock-validator",
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_STEP_SUMMARY: summaryPath,
         PRODUCT_NAME: "MagicBlock Validator",
         DRY_RUN: "false",
-        TELEGRAM_API_BASE: apiBase,
-        TELEGRAM_BOT_TOKEN: "test-token",
-        TELEGRAM_CHAT_ID: "-1001234567890",
-        TELEGRAM_MESSAGE_THREAD_ID: "77",
+        BREAKING_REVIEW_URL: reviewUrl,
+        BREAKING_REVIEW_TOKEN: "test-review-token",
       },
       encoding: "utf8",
     });
 
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, "/bottest-token/sendMessage");
-    assert.equal(requests[0].body.chat_id, "-1001234567890");
-    assert.equal(requests[0].body.message_thread_id, 77);
-    assert.equal(requests[0].body.parse_mode, "HTML");
-    assert.deepEqual(requests[0].body.link_preview_options, { is_disabled: true });
-    assert.match(requests[0].body.text, /Superblock v2 requires clean shutdown/);
-    assert.match(readFileSync(summaryPath, "utf8"), /message_id `42`/);
+    assert.equal(requests[0].url, "/api/drafts");
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].authorization, "Bearer test-review-token");
+    assert.deepEqual(requests[0].body, {
+      repo: "magicblock-labs/magicblock-validator",
+      productName: "MagicBlock Validator",
+      tag: "v3.0.0",
+      releaseUrl: "https://github.com/magicblock-labs/magicblock-validator/releases/tag/v3.0.0",
+      breakingText: "- Superblock v2 requires clean shutdown.",
+      allowReopen: false,
+    });
+    assert.match(
+      readFileSync(summaryPath, "utf8"),
+      /Slack review \(`pending`, draft `magicblock-labs\/magicblock-validator#v3\.0\.0`\)/
+    );
 
-    nextResponse = { status: 400, body: { ok: false, description: "Bad Request: chat not found" } };
+    nextResponse = { status: 401, body: { error: "Unauthorized" } };
     await assert.rejects(
       () =>
         execFileAsync(process.execPath, [NOTIFY_SCRIPT], {
           env: {
             ...process.env,
             EVENT_NAME: "release",
+            GITHUB_REPOSITORY: "magicblock-labs/magicblock-validator",
             GITHUB_EVENT_PATH: eventPath,
             PRODUCT_NAME: "MagicBlock Validator",
             DRY_RUN: "false",
-            TELEGRAM_API_BASE: apiBase,
-            TELEGRAM_BOT_TOKEN: "secret-should-not-leak",
-            TELEGRAM_CHAT_ID: "-100999",
+            BREAKING_REVIEW_URL: reviewUrl,
+            BREAKING_REVIEW_TOKEN: "secret-should-not-leak",
           },
           encoding: "utf8",
         }),
       (err) => {
         const stderr = String(err.stderr || "");
-        assert.match(stderr, /Bad Request: chat not found/);
+        assert.match(stderr, /401.*Unauthorized/);
         assert.doesNotMatch(stderr, /secret-should-not-leak/);
         return true;
       }

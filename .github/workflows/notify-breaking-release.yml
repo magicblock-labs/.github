@@ -13,19 +13,16 @@ on:
         type: string
         default: ""
       dry_run:
-        description: Render the Telegram message without posting.
+        description: Render the Telegram message without submitting a Slack review draft.
         required: false
         type: boolean
         default: false
     secrets:
-      TELEGRAM_BOT_TOKEN:
-        description: Telegram Bot API token.
+      BREAKING_REVIEW_URL:
+        description: Base URL of the breaking-release-relay Slack review service.
         required: false
-      TELEGRAM_CHAT_ID:
-        description: Target Telegram channel or group chat ID.
-        required: false
-      TELEGRAM_MESSAGE_THREAD_ID:
-        description: Optional Telegram supergroup topic ID.
+      BREAKING_REVIEW_TOKEN:
+        description: Bearer token for submitting drafts to breaking-release-relay.
         required: false
 
 permissions:
@@ -33,7 +30,7 @@ permissions:
 
 jobs:
   notify:
-    name: Post breaking release to Telegram
+    name: Submit breaking release for Slack review
     runs-on: ubuntu-latest
     steps:
       - name: Checkout notifier scripts
@@ -44,7 +41,7 @@ jobs:
           sparse-checkout: scripts/notify-breaking-release
           persist-credentials: false
 
-      - name: Notify Telegram if breaking changes exist
+      - name: Submit breaking release draft to Slack review
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,7 +49,6 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           PRODUCT_NAME: ${{ inputs.product_name }}
           DRY_RUN: ${{ inputs.dry_run }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          BREAKING_REVIEW_URL: ${{ secrets.BREAKING_REVIEW_URL }}
+          BREAKING_REVIEW_TOKEN: ${{ secrets.BREAKING_REVIEW_TOKEN }}
         run: node scripts/notify-breaking-release/notify.mjs

@@ -1,23 +1,24 @@
 # Notify Breaking Release on Telegram
 
-Reusable GitHub Actions workflow for announcing breaking releases in Telegram.
+Reusable GitHub Actions workflow for submitting breaking releases to Slack human review before announcing them on Telegram.
 
 ## Trigger contract
 
-A Telegram message is sent **only** when all of the following hold:
+A Slack review draft is submitted **only** when all of the following hold:
 
 1. The GitHub Release is published (`draft: false`) and stable (`prerelease: false`).
 2. The release notes contain an explicit `## Breaking Changes` (or `### Breaking Changes`) heading with non-empty content (ignoring HTML comments, fenced code examples, GitHub's `**Full Changelog**:` footer, and placeholders like `None` or `N/A`).
 
-The message contains a bold title, a plain HTML-escaped excerpt of the breaking section (truncated cleanly if it exceeds Telegram's 4096-character limit), and a link to the full GitHub Release. Non-breaking releases exit cleanly without posting.
+A reviewer in Slack can then **Approve & Send**, **Edit**, or **Deny** the announcement via `breaking-release-relay`. Non-breaking releases exit cleanly without posting.
 
 ## Setup
 
 Configure org-level (or repo-level) Actions secrets:
 
-- `TELEGRAM_BOT_TOKEN` (required for live sends)
-- `TELEGRAM_CHAT_ID` (required for live sends)
-- `TELEGRAM_MESSAGE_THREAD_ID` (optional; set when posting to a specific topic in a forum supergroup)
+- `BREAKING_REVIEW_URL` (required for live submissions; base URL of `breaking-release-relay`)
+- `BREAKING_REVIEW_TOKEN` (required for live submissions; bearer token matching the relay's `API_TOKEN`)
+
+Telegram credentials (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, optional `TELEGRAM_MESSAGE_THREAD_ID`) live in `breaking-release-relay`, not in GitHub Actions.
 
 ## Caller workflow example
 
@@ -52,5 +53,5 @@ jobs:
 ## Testing locally
 
 ```bash
-node --test scripts/notify-breaking-release/parse-breaking.test.mjs
+node --test scripts/notify-breaking-release/*.test.mjs
 ```

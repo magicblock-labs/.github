@@ -25,4 +25,4 @@ jobs:
           persist-credentials: false
 
       - name: Run unit tests
-        run: node --test scripts/notify-breaking-release/parse-breaking.test.mjs
+        run: node --test scripts/notify-breaking-release/*.test.mjs
