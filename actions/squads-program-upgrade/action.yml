@@ -146,7 +146,10 @@ runs:
 
         BASE_IMAGE="solanafoundation/solana-verifiable-build:${SOLANA_VERSION#v}"
         read -ra EXTRA <<< "$CARGO_ARGS"
-        solana-verify build ${MOUNT_PATH:+"$MOUNT_PATH"} --library-name "$LIBRARY_NAME" --base-image "$BASE_IMAGE" \
+        # solana-verify hands the path to `docker run -v` as is, and Docker reads a
+        # relative one as a named volume. Build from the absolute path; the verify
+        # PDA still records the relative mount-path, as remote verifiers need.
+        solana-verify build ${MOUNT_PATH:+"$GITHUB_WORKSPACE/$MOUNT_PATH"} --library-name "$LIBRARY_NAME" --base-image "$BASE_IMAGE" \
           ${ARCH:+--arch "$ARCH"} ${EXTRA[*]:+-- "${EXTRA[@]}"}
 
         SO="${MOUNT_PATH:-.}/target/deploy/${LIBRARY_NAME}.so"
