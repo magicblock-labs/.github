@@ -7,10 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import {
-  extractBreakingChanges,
-  formatTelegramMessage,
-} from "./parse-breaking.mjs";
+import { extractBreakingChanges } from "./parse-breaking.mjs";
 
 const execFileAsync = promisify(execFile);
 const DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -250,45 +247,7 @@ test("extractBreakingChanges handles adversarial edge cases (escapes, multi-line
   assert.equal(extractBreakingChanges(multiPkg), "- Removed `oldFn()`.");
 });
 
-test("formatTelegramMessage escapes excerpt without nested HTML tags and enforces maxLength", () => {
-  const shortMsg = formatTelegramMessage({
-    productName: "Private Payment API",
-    tag: "spl-tokens-api@v0.2.0",
-    releaseUrl: "https://github.com/magicblock-labs/ephemeral-spl-token/releases/tag/spl-tokens-api%40v0.2.0",
-    breakingText: "### Removed `Vec<AccountMeta>` & `POST /v1/spl/legacy-send`",
-  });
-
-  assert.equal(
-    shortMsg,
-    [
-      "<b>Breaking Change: Private Payment API spl-tokens-api@v0.2.0</b>",
-      "",
-      "### Removed `Vec&lt;AccountMeta&gt;` &amp; `POST /v1/spl/legacy-send`",
-      "",
-      '<a href="https://github.com/magicblock-labs/ephemeral-spl-token/releases/tag/spl-tokens-api%40v0.2.0">View full release notes</a>',
-    ].join("\n")
-  );
-  assert.doesNotMatch(shortMsg, /<code>/);
-
-  const hugeBullets = Array.from(
-    { length: 200 },
-    (_, i) => `- Breaking item #${i}: replaced method_${i}<T> & helper_${i}`
-  ).join("\n");
-
-  const truncated = formatTelegramMessage({
-    productName: "MagicBlock Validator",
-    tag: "v3.0.0",
-    releaseUrl: "https://github.com/magicblock-labs/magicblock-validator/releases/tag/v3.0.0",
-    breakingText: hugeBullets,
-    maxLength: 500,
-  });
-
-  assert.ok(truncated.length <= 500, `expected <= 500, got ${truncated.length}`);
-  assert.match(truncated, /\.\.\.truncated\. See full release notes\./);
-  assert.doesNotMatch(truncated, /&[a-z]*$/);
-});
-
-test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dry-run", () => {
+test("notify.mjs skips non-breaking, draft, prerelease, non-release, and dry-run runs", () => {
   const dir = mkdtempSync(join(tmpdir(), "notify-test-"));
   try {
     const skipSummary = join(dir, "skip-summary.md");
@@ -367,7 +326,7 @@ test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dr
       draft: false,
       prerelease: false,
     });
-    const stdout = execFileSync(process.execPath, [NOTIFY_SCRIPT], {
+    execFileSync(process.execPath, [NOTIFY_SCRIPT], {
       env: {
         ...process.env,
         EVENT_NAME: "release",
@@ -378,8 +337,21 @@ test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dr
       },
       encoding: "utf8",
     });
-    assert.match(stdout, /Breaking Change: Magic Router v0\.3\.0/);
-    assert.match(readFileSync(drySummary, "utf8"), /Dry run: Breaking release message/);
+    assert.match(readFileSync(drySummary, "utf8"), /`dry_run` enabled/);
+
+    const dispatchSummary = join(dir, "dispatch-summary.md");
+    execFileSync(process.execPath, [NOTIFY_SCRIPT], {
+      env: {
+        ...process.env,
+        EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_PATH: writeEvent(dir, "dispatch", null),
+        GITHUB_STEP_SUMMARY: dispatchSummary,
+        PRODUCT_NAME: "Magic Router",
+        DRY_RUN: "false",
+      },
+      encoding: "utf8",
+    });
+    assert.match(readFileSync(dispatchSummary, "utf8"), /event `workflow_dispatch` is not `release`/);
 
     // Missing Slack review secrets on a live breaking release fails clearly.
     assert.throws(
@@ -401,39 +373,24 @@ test("notify.mjs skips non-breaking/draft/prerelease releases and previews on dr
       /BREAKING_REVIEW_URL is required/
     );
 
-    // workflow_dispatch looks up the release by tag via gh api.
-    const binDir = join(dir, "bin");
-    const fakeGh = join(binDir, "gh");
-    execFileSync("mkdir", ["-p", binDir]);
-    writeFileSync(
-      fakeGh,
-      [
-        "#!/bin/sh",
-        'if [ "$1" != "api" ] || [ "$2" != "repos/magicblock-labs/ephemeral-spl-token/releases/tags/spl-tokens-api%40v0.2.0" ]; then',
-        '  echo "unexpected args: $*" >&2',
-        "  exit 1",
-        "fi",
-        "cat <<'EOF'",
-        '{"tag_name":"spl-tokens-api@v0.2.0","html_url":"https://github.com/magicblock-labs/ephemeral-spl-token/releases/tag/spl-tokens-api%40v0.2.0","body":"## Breaking Changes\\n- Dropped legacy route.","draft":false,"prerelease":false}',
-        "EOF",
-      ].join("\n"),
-      { mode: 0o755 }
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [NOTIFY_SCRIPT], {
+          env: {
+            ...process.env,
+            EVENT_NAME: "release",
+            GITHUB_REPOSITORY: "magicblock-labs/magic-router",
+            GITHUB_EVENT_PATH: dryEvent,
+            PRODUCT_NAME: "Magic Router",
+            DRY_RUN: "false",
+            BREAKING_REVIEW_URL: "https://relay.example.dev",
+            BREAKING_REVIEW_TOKEN: "",
+          },
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      /BREAKING_REVIEW_TOKEN is required/
     );
-    const dispatchOut = execFileSync(process.execPath, [NOTIFY_SCRIPT], {
-      env: {
-        ...process.env,
-        PATH: `${binDir}:${process.env.PATH || ""}`,
-        EVENT_NAME: "workflow_dispatch",
-        GITHUB_EVENT_PATH: writeEvent(dir, "dispatch", null),
-        GITHUB_REPOSITORY: "magicblock-labs/ephemeral-spl-token",
-        INPUT_TAG: "spl-tokens-api@v0.2.0",
-        PRODUCT_NAME: "Private Payment API",
-        DRY_RUN: "true",
-      },
-      encoding: "utf8",
-    });
-    assert.match(dispatchOut, /Breaking Change: Private Payment API spl-tokens-api@v0\.2\.0/);
-    assert.match(dispatchOut, /- Dropped legacy route\./);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -443,7 +400,11 @@ test("notify.mjs submits Slack review draft payload and surfaces API errors with
   const requests = [];
   let nextResponse = {
     status: 201,
-    body: { status: "pending", draftId: "magicblock-labs/magicblock-validator#v3.0.0" },
+    contentType: "application/json",
+    rawBody: JSON.stringify({
+      status: "pending",
+      draftId: "magicblock-labs/magicblock-validator#v3.0.0",
+    }),
   };
 
   const server = createServer((req, res) => {
@@ -458,8 +419,8 @@ test("notify.mjs submits Slack review draft payload and surfaces API errors with
         authorization: req.headers.authorization,
         body: JSON.parse(raw),
       });
-      res.writeHead(nextResponse.status, { "content-type": "application/json" });
-      res.end(JSON.stringify(nextResponse.body));
+      res.writeHead(nextResponse.status, { "content-type": nextResponse.contentType });
+      res.end(nextResponse.rawBody);
     });
   });
 
@@ -487,7 +448,7 @@ test("notify.mjs submits Slack review draft payload and surfaces API errors with
         GITHUB_STEP_SUMMARY: summaryPath,
         PRODUCT_NAME: "MagicBlock Validator",
         DRY_RUN: "false",
-        BREAKING_REVIEW_URL: reviewUrl,
+        BREAKING_REVIEW_URL: `${reviewUrl}///`,
         BREAKING_REVIEW_TOKEN: "test-review-token",
       },
       encoding: "utf8",
@@ -510,7 +471,11 @@ test("notify.mjs submits Slack review draft payload and surfaces API errors with
       /Slack review \(`pending`, draft `magicblock-labs\/magicblock-validator#v3\.0\.0`\)/
     );
 
-    nextResponse = { status: 401, body: { error: "Unauthorized" } };
+    nextResponse = {
+      status: 401,
+      contentType: "application/json",
+      rawBody: JSON.stringify({ error: "Unauthorized" }),
+    };
     await assert.rejects(
       () =>
         execFileAsync(process.execPath, [NOTIFY_SCRIPT], {
@@ -530,6 +495,32 @@ test("notify.mjs submits Slack review draft payload and surfaces API errors with
         const stderr = String(err.stderr || "");
         assert.match(stderr, /401.*Unauthorized/);
         assert.doesNotMatch(stderr, /secret-should-not-leak/);
+        return true;
+      }
+    );
+
+    nextResponse = {
+      status: 200,
+      contentType: "text/html",
+      rawBody: "<html><body>Access login</body></html>",
+    };
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [NOTIFY_SCRIPT], {
+          env: {
+            ...process.env,
+            EVENT_NAME: "release",
+            GITHUB_REPOSITORY: "magicblock-labs/magicblock-validator",
+            GITHUB_EVENT_PATH: eventPath,
+            PRODUCT_NAME: "MagicBlock Validator",
+            DRY_RUN: "false",
+            BREAKING_REVIEW_URL: reviewUrl,
+            BREAKING_REVIEW_TOKEN: "test-review-token",
+          },
+          encoding: "utf8",
+        }),
+      (err) => {
+        assert.match(String(err.stderr || ""), /unexpected non-JSON response/);
         return true;
       }
     );

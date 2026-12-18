@@ -8,12 +8,12 @@ on:
         required: true
         type: string
       tag:
-        description: Release tag to inspect (defaults to github.event.release.tag_name).
+        description: Deprecated; kept temporarily while callers migrate off manual dispatch.
         required: false
         type: string
         default: ""
       dry_run:
-        description: Render the Telegram message without submitting a Slack review draft.
+        description: Deprecated; when true, skips submitting a Slack review draft.
         required: false
         type: boolean
         default: false
@@ -44,9 +44,7 @@ jobs:
       - name: Submit breaking release draft to Slack review
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
           PRODUCT_NAME: ${{ inputs.product_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           BREAKING_REVIEW_URL: ${{ secrets.BREAKING_REVIEW_URL }}
